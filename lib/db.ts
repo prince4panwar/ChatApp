@@ -1,7 +1,6 @@
 import mongoose from "mongoose";
-import dns from "dns";
+import dns from "node:dns";
 
-// Use reliable public DNS servers for MongoDB Atlas SRV lookup
 dns.setServers(["8.8.8.8", "1.1.1.1"]);
 
 const MONGODB_URI = process.env.MONGODB_URI;
@@ -9,6 +8,8 @@ const MONGODB_URI = process.env.MONGODB_URI;
 if (!MONGODB_URI) {
   throw new Error("MONGODB_URI is not defined");
 }
+
+const MONGODB_URL: string = MONGODB_URI;
 
 interface MongooseCache {
   conn: typeof mongoose | null;
@@ -32,21 +33,22 @@ export async function connectDB() {
   }
 
   if (!cached.promise) {
-    cached.promise = mongoose.connect(MONGODB_URI, {
-      serverSelectionTimeoutMS: 10000,
+    cached.promise = mongoose.connect(MONGODB_URL, {
+      serverSelectionTimeoutMS: 15000,
+      connectTimeoutMS: 15000,
+      family: 4,
     });
   }
 
   try {
     cached.conn = await cached.promise;
+
     console.log("MongoDB connected successfully");
 
     return cached.conn;
   } catch (error) {
     cached.promise = null;
-
     console.error("MongoDB connection error:", error);
-
     throw error;
   }
 }

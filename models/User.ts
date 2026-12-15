@@ -7,7 +7,8 @@ export interface IUser extends Document {
   avatar?: string;
   bio?: string;
   isOnline: boolean;
-  lastSeen?: Date;
+  lastSeen?: Date | null;
+  blockedUsers: mongoose.Types.ObjectId[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -57,6 +58,13 @@ const UserSchema = new Schema<IUser>(
       type: Date,
       default: null,
     },
+
+    blockedUsers: [
+      {
+        type: Schema.Types.ObjectId,
+        ref: "User",
+      },
+    ],
   },
   {
     timestamps: true,
