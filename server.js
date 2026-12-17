@@ -99,6 +99,27 @@ async function getDb() {
 
 const connections = new Map();
 
+// Active or ringing calls: userId -> peer userId
+const activeCalls = new Map();
+const callTimers = new Map();
+const CALL_RING_TIMEOUT_MS = 45000;
+
+function clearCallTimer(userId) {
+  const timer = callTimers.get(userId);
+
+  if (timer) {
+    clearTimeout(timer);
+    callTimers.delete(userId);
+  }
+}
+
+function removeActiveCall(userId, peerId) {
+  activeCalls.delete(userId);
+  activeCalls.delete(peerId);
+  clearCallTimer(userId);
+  clearCallTimer(peerId);
+}
+
 function onlineUserIds() {
   return [...connections.keys()];
 }
@@ -310,7 +331,191 @@ app.prepare().then(() => {
       }
     );
 
+    // ==========================================
+    // Voice call signaling (WebRTC)
+    // ==========================================
+
+    function callTarget(payload) {
+      const to = payload?.to ? String(payload.to) : "";
+      if (!to || to === userId) return null;
+      if (!mongoose.Types.ObjectId.isValid(to)) return null;
+      return to;
+    }
+
+    async function canCall(peerId) {
+      // The other person must have the app open in a logged-in tab.
+      const targetRoom = io.sockets.adapter.rooms.get(`user:${peerId}`);
+      if (!targetRoom || targetRoom.size === 0) return "offline";
+
+      if (!mongoose.Types.ObjectId.isValid(userId)) return "ok";
+      if (!mongoose.Types.ObjectId.isValid(peerId)) return "ok";
+
+      // Do not let a slow or missing database block call signaling.
+      const database = await Promise.race([
+        getDb(),
+        new Promise((resolve) => setTimeout(() => resolve(null), 2500)),
+      ]);
+
+      if (!database) return "ok";
+
+      try {
+        const fromId = new mongoose.Types.ObjectId(userId);
+        const toId = new mongoose.Types.ObjectId(peerId);
+
+        const [conversation, fromUser, toUser] = await Promise.all([
+          database.collection("conversations").findOne(
+            {
+              isGroup: { $ne: true },
+              participants: { $all: [fromId, toId], $size: 2 },
+            },
+            { projection: { _id: 1 } }
+          ),
+          database
+            .collection("users")
+            .findOne({ _id: fromId }, { projection: { blockedUsers: 1 } }),
+          database
+            .collection("users")
+            .findOne({ _id: toId }, { projection: { blockedUsers: 1 } }),
+        ]);
+
+        const blockedByFrom = (fromUser?.blockedUsers ?? []).some(
+          (id) => String(id) === peerId
+        );
+        const blockedByTo = (toUser?.blockedUsers ?? []).some(
+          (id) => String(id) === userId
+        );
+
+        if (blockedByFrom || blockedByTo) return "blocked";
+        if (!conversation) return "no_chat";
+
+        return "ok";
+      } catch (error) {
+        console.error("CALL CHECK ERROR:", error.message);
+        return "ok";
+      }
+    }
+
+    socket.on(
+      "call:offer",
+      async ({ to, conversationId, sdp, fromName, fromAvatar } = {}) => {
+        const target = callTarget({ to });
+        if (!target || !sdp) return;
+
+        try {
+          const allowed = await canCall(target);
+
+          if (allowed !== "ok") {
+            socket.emit("call:unavailable", {
+              conversationId,
+              reason: allowed,
+            });
+            return;
+          }
+        } catch (error) {
+          console.error("CALL OFFER ERROR:", error.message);
+          socket.emit("call:unavailable", { conversationId });
+          return;
+        }
+
+        if (activeCalls.has(userId) || activeCalls.has(target)) {
+          socket.emit("call:busy", { conversationId });
+          return;
+        }
+
+        activeCalls.set(userId, target);
+        activeCalls.set(target, userId);
+
+        const ringTimer = setTimeout(() => {
+          if (
+            activeCalls.get(userId) === target &&
+            activeCalls.get(target) === userId
+          ) {
+            removeActiveCall(userId, target);
+            io.to(`user:${userId}`).emit("call:ended", { from: target });
+            io.to(`user:${target}`).emit("call:ended", { from: userId });
+          }
+        }, CALL_RING_TIMEOUT_MS);
+
+        if (typeof ringTimer.unref === "function") ringTimer.unref();
+        callTimers.set(userId, ringTimer);
+
+        io.to(`user:${target}`).emit("call:incoming", {
+          from: userId,
+          fromUser: {
+            _id: userId,
+            name:
+              socket.data.userName && socket.data.userName !== "Someone"
+                ? socket.data.userName
+                : String(fromName || "Someone"),
+            avatar: String(fromAvatar || ""),
+          },
+          conversationId,
+          sdp,
+        });
+      }
+    );
+
+    socket.on("call:answer", ({ to, conversationId, sdp } = {}) => {
+      const target = callTarget({ to });
+      if (!target || !sdp) return;
+
+      clearCallTimer(target);
+
+      io.to(`user:${target}`).emit("call:accepted", {
+        from: userId,
+        conversationId,
+        sdp,
+      });
+    });
+
+    socket.on("call:decline", ({ to, conversationId, reason } = {}) => {
+      const target = callTarget({ to });
+      if (!target) return;
+
+      if (activeCalls.get(userId) === target) {
+        removeActiveCall(userId, target);
+      }
+
+      io.to(`user:${target}`).emit("call:declined", {
+        from: userId,
+        conversationId,
+        reason: reason || "declined",
+      });
+    });
+
+    socket.on("call:ice", ({ to, conversationId, candidate } = {}) => {
+      const target = callTarget({ to });
+      if (!target || !candidate) return;
+
+      io.to(`user:${target}`).emit("call:ice", {
+        from: userId,
+        conversationId,
+        candidate,
+      });
+    });
+
+    socket.on("call:end", ({ to, conversationId } = {}) => {
+      const target = callTarget({ to });
+      if (!target) return;
+
+      if (activeCalls.get(userId) === target) {
+        removeActiveCall(userId, target);
+      }
+
+      io.to(`user:${target}`).emit("call:ended", {
+        from: userId,
+        conversationId,
+      });
+    });
+
     socket.on("disconnect", async () => {
+      const callPeer = activeCalls.get(userId);
+
+      if (callPeer) {
+        removeActiveCall(userId, callPeer);
+        io.to(`user:${callPeer}`).emit("call:ended", { from: userId });
+      }
+
       const wentOffline = removeConnection(userId, socket.id);
       if (!wentOffline) return;
 

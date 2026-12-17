@@ -19,6 +19,7 @@ interface ChatHeaderProps {
   blocked: boolean;
   onBack: () => void;
   onToggleDetails: () => void;
+  onStartCall?: () => void;
   onTogglePin: () => void;
   onToggleMute: () => void;
   onClearChat: () => void;
@@ -36,6 +37,7 @@ export default function ChatHeader({
   blocked,
   onBack,
   onToggleDetails,
+  onStartCall,
   onTogglePin,
   onToggleMute,
   onClearChat,
@@ -98,6 +100,18 @@ export default function ChatHeader({
       </button>
 
       <div className="flex items-center gap-0.5">
+        {!conversation.isGroup && other && !blocked && onStartCall ? (
+          <button
+            type="button"
+            onClick={onStartCall}
+            aria-label="Start voice call"
+            title="Voice call"
+            className="rounded-lg p-2 text-ink-muted transition hover:bg-surface-strong hover:text-ink"
+          >
+            <Icon name="phone" size={17} />
+          </button>
+        ) : null}
+
         <button
           type="button"
           onClick={onTogglePin}

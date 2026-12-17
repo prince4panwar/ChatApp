@@ -11,11 +11,13 @@ import MessageInput from "@/components/MessageInput";
 import MessageList from "@/components/MessageList";
 import NewChatDialog from "@/components/NewChatDialog";
 import ProfileDialog from "@/components/ProfileDialog";
+import VoiceCallOverlay from "@/components/VoiceCallOverlay";
 import { Icon } from "@/components/icons";
 import { useToast } from "@/components/Toast";
 import { api } from "@/lib/api";
 import { conversationTitle, otherParticipant } from "@/lib/format";
 import { getSocket } from "@/lib/socket";
+import { useVoiceCall } from "@/lib/useVoiceCall";
 import type {
   Attachment,
   Conversation,
@@ -70,6 +72,13 @@ export default function ChatApp({ initialUser }: { initialUser: PublicUser }) {
   const socket = getSocket();
 
   const [me, setMe] = useState(initialUser);
+
+  const voiceCall = useVoiceCall({
+    socket,
+    me,
+    onError: (message) => toast(message, "error"),
+    onNotice: (message) => toast(message, "info"),
+  });
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [loadingConversations, setLoadingConversations] = useState(true);
 
@@ -1216,6 +1225,14 @@ export default function ChatApp({ initialUser }: { initialUser: PublicUser }) {
               blocked={blocked}
               onBack={() => setMobileView("list")}
               onToggleDetails={() => setDetailsOpen((open) => !open)}
+              onStartCall={
+                !activeConversation.isGroup
+                  ? () => {
+                      const other = otherParticipant(activeConversation, me._id);
+                      if (other) void voiceCall.startCall(activeConversation, other);
+                    }
+                  : undefined
+              }
               onTogglePin={() => void togglePin(activeConversation)}
               onToggleMute={() => void toggleMute(activeConversation)}
               onClearChat={() => setConfirm({ type: "clear", conversation: activeConversation })}
@@ -1366,6 +1383,15 @@ export default function ChatApp({ initialUser }: { initialUser: PublicUser }) {
           setMe(user);
           void refreshConversations(true);
         }}
+      />
+
+      <VoiceCallOverlay
+        call={voiceCall.call}
+        remoteStream={voiceCall.remoteStream}
+        onAccept={() => void voiceCall.acceptCall()}
+        onDecline={voiceCall.declineCall}
+        onEnd={voiceCall.endCall}
+        onToggleMute={voiceCall.toggleMute}
       />
 
       <ConfirmDialog
